@@ -15,7 +15,6 @@ import { getOverview } from '../../lib/overview'
 import Style from './DeviceStage.module.scss'
 import useLatency from './useLatency'
 import { isOnlineDevice } from '../../lib/util'
-import { notify } from 'share/renderer/lib/util'
 
 const START_CODE = new Uint8Array([0, 0, 0, 1])
 const FIRST_FRAME_TIMEOUT = 3500
@@ -40,7 +39,6 @@ export default observer(function DeviceStage() {
   const [preview, setPreview] = useState<
     'idle' | 'loading' | 'error' | 'offline'
   >('idle')
-  const [pickerOpen, setPickerOpen] = useState(false)
   const [resolution, setResolution] = useState('')
   const urlRef = useRef('')
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -359,17 +357,6 @@ export default observer(function DeviceStage() {
     // 同一台设备也会从 offline 变在线：type 一起进依赖
   }, [device?.id, device?.type])
 
-  // 设备弹层要能 Esc 关：只能点遮罩关的话键盘用户没退路
-  useEffect(() => {
-    if (!pickerOpen) return
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPickerOpen(false)
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [pickerOpen])
-
   useEffect(() => {
     setResolution('')
     if (!isOnlineDevice(device)) return
@@ -464,19 +451,14 @@ export default observer(function DeviceStage() {
         </div>
 
         <div className={Style.info}>
-          <button
-            className={Style.nameRow}
-            onClick={() => setPickerOpen(!pickerOpen)}
-            title={t('switchDevice')}
-          >
+          <div className={Style.nameRow}>
             <span
               className={online ? Style.dot : Style.dot + ' ' + Style.off}
             />
             <span className={Style.name}>
               {device ? device.name : t('notConnected')}
             </span>
-            <span className="icon-chevron-down" />
-          </button>
+          </div>
           <div className={Style.ip}>{device ? device.id : '—'}</div>
           <div className={Style.stats}>
             <div className={Style.stat}>
@@ -513,62 +495,6 @@ export default observer(function DeviceStage() {
           {t('screencast')}
         </button>
       </div>
-
-      {pickerOpen && (
-        <>
-          <div
-            className={Style.backdrop}
-            onClick={() => setPickerOpen(false)}
-          />
-          <div className={Style.picker}>
-            <div className={Style.pickerTitle}>{t('switchDevice')}</div>
-            <div className={Style.pickerList}>
-              {store.devices.map((item) => (
-                <button
-                  key={item.id}
-                  className={
-                    Style.pickerItem +
-                    (device && item.id === device.id ? ' ' + Style.active : '')
-                  }
-                  onClick={() => {
-                    if (!isOnlineDevice(item)) {
-                      notify(t('connectAuthorizeHint'), { icon: 'info' })
-                      return
-                    }
-                    store.selectDevice(item.id)
-                    setPickerOpen(false)
-                  }}
-                >
-                  <span
-                    className={
-                      !isOnlineDevice(item)
-                        ? Style.dot + ' ' + Style.off
-                        : Style.dot
-                    }
-                  />
-                  <span className={Style.pickerInfo}>
-                    <span className={Style.pickerName}>{item.name}</span>
-                    <span className={Style.pickerIp}>{item.id}</span>
-                  </span>
-                  {device && item.id === device.id && (
-                    <span className={Style.current}>{t('current')}</span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <button
-              className={Style.pickerConnect}
-              onClick={() => {
-                store.selectPanel('connect')
-                setPickerOpen(false)
-              }}
-            >
-              <span className="icon-link" />
-              {t('connectDevice')}
-            </button>
-          </div>
-        </>
-      )}
     </div>
   )
 })
