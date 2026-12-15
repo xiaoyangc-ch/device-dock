@@ -21,15 +21,14 @@ export default observer(function App() {
   useEffect(() => {
     // 全屏时原生标题栏隐藏，内容要顶到顶部（body class 由样式表接管）
     const off = main.on('fullScreenChange', (fullScreen: boolean) => {
-      document.body.classList.toggle(
-        'native-titlebar-fullscreen',
-        !!fullScreen
-      )
+      document.body.classList.toggle('native-titlebar-fullscreen', !!fullScreen)
     })
     return () => {
       off()
     }
   }, [])
+
+  const deviceKey = store.device ? store.device.id : ''
 
   return (
     <div className={Style.shell}>
@@ -38,60 +37,57 @@ export default observer(function App() {
         {store.ready ? (
           <>
             {store.panel !== 'file' && <PageHead />}
-            {/*
-              切设备时整棵面板树重建：文件页回根目录、终端/日志重开会话，
-              各页面不必自己处理「设备已换」；代价是切换时重挂载一次。
-            */}
-            <div
-              className={Style.panels}
-              key={store.device ? store.device.id : ''}
-            >
+            <div className={Style.panels}>
+              {/*
+                连接页保留输入、滚动位置和列表选中行；其余页面按设备重建，
+                文件、终端、日志等不用各自处理「设备已换」。
+              */}
               <Panel panel="connect">
                 <ErrorBoundary name="connect">
                   <ConnectPage />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="overview">
+              <Panel key={`overview:${deviceKey}`} panel="overview">
                 <ErrorBoundary name="overview">
                   <Overview />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="application">
+              <Panel key={`application:${deviceKey}`} panel="application">
                 <ErrorBoundary name="application">
                   <Application />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="screenshot">
+              <Panel key={`screenshot:${deviceKey}`} panel="screenshot">
                 <ErrorBoundary name="screenshot">
                   <Screenshot />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="logcat">
+              <Panel key={`logcat:${deviceKey}`} panel="logcat">
                 <ErrorBoundary name="logcat">
                   <Logcat />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="shell">
+              <Panel key={`shell:${deviceKey}`} panel="shell">
                 <ErrorBoundary name="shell">
                   <Shell />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="process">
+              <Panel key={`process:${deviceKey}`} panel="process">
                 <ErrorBoundary name="process">
                   <Process />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="performance">
+              <Panel key={`performance:${deviceKey}`} panel="performance">
                 <ErrorBoundary name="performance">
                   <Performance />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="disk">
+              <Panel key={`disk:${deviceKey}`} panel="disk">
                 <ErrorBoundary name="disk">
                   <Disk />
                 </ErrorBoundary>
               </Panel>
-              <Panel panel="file">
+              <Panel key={`file:${deviceKey}`} panel="file">
                 <ErrorBoundary name="file">
                   <File />
                 </ErrorBoundary>
@@ -114,26 +110,26 @@ interface IPanelProps {
  * 懒挂载面板：第一次切到才渲染，之后只用 visibility 隐藏。
  * 全部常驻会同时跑 10 个页面的轮询；每次卸载重挂则丢状态（文件列表、终端会话）。
  */
-const Panel: FC<PropsWithChildren<IPanelProps>> = observer(function Panel(
-  props
-) {
-  const [mounted, setMounted] = useState(false)
+const Panel: FC<PropsWithChildren<IPanelProps>> = observer(
+  function Panel(props) {
+    const [mounted, setMounted] = useState(false)
 
-  const visible = store.panel === props.panel
-  if (visible && !mounted) setMounted(true)
+    const visible = store.panel === props.panel
+    if (visible && !mounted) setMounted(true)
 
-  const style: React.CSSProperties = visible
-    ? {}
-    : {
-        opacity: 0,
-        pointerEvents: 'none',
-        // 只设 opacity 的话隐藏面板里的按钮仍能被 Tab 聚焦
-        visibility: 'hidden',
-      }
+    const style: React.CSSProperties = visible
+      ? {}
+      : {
+          opacity: 0,
+          pointerEvents: 'none',
+          // 只设 opacity 的话隐藏面板里的按钮仍能被 Tab 聚焦
+          visibility: 'hidden',
+        }
 
-  return (
-    <div className={Style.panel} style={style}>
-      {mounted ? props.children : null}
-    </div>
-  )
-})
+    return (
+      <div className={Style.panel} style={style}>
+        {mounted ? props.children : null}
+      </div>
+    )
+  },
+)

@@ -242,6 +242,14 @@ export default observer(function ConnectPage() {
             : t('connectOnline'),
   }))
 
+  const resolvePickedDevice = (node: any) => {
+    const picked: any = Array.isArray(node) ? node[0] : node
+    const id = picked?.data?.id
+    return id
+      ? { id, device: store.devices.find((item) => item.id === id) }
+      : null
+  }
+
   const selected =
     store.devices.find((item) => item.id === selectedId) || store.device
   const remote = selected ? isRemoteDevice(selected.id) : false
@@ -345,19 +353,23 @@ export default observer(function ConnectPage() {
           selectable={true}
           uniqueId="id"
           onSelect={(node) => {
-            const picked: any = Array.isArray(node) ? node[0] : node
-            if (picked?.data?.id) setSelectedId(picked.data.id)
+            const picked = resolvePickedDevice(node)
+            if (!picked) return
+            setSelectedId(picked.id)
+            // 单击在线设备直接切为当前设备；离线/未授权设备仍只作列表选中项
+            if (picked.device && isOnlineDevice(picked.device)) {
+              store.selectDevice(picked.id)
+            }
           }}
           onDoubleClick={(_e, node) => {
-            const picked: any = Array.isArray(node) ? node[0] : node
-            if (!picked?.data?.id) return
-            if (!isOnlineDevice(picked.data)) {
+            const picked = resolvePickedDevice(node)
+            if (!picked) return
+            if (!picked.device || !isOnlineDevice(picked.device)) {
               notify(t('connectAuthorizeHint'), { icon: 'info' })
               return
             }
-            // 双击才切当前设备：单击只是选中，工具栏按选中行操作
-            setSelectedId(picked.data.id)
-            store.selectDevice(picked.data.id)
+            setSelectedId(picked.id)
+            store.selectDevice(picked.id)
             store.selectPanel('overview')
           }}
           onCreate={(grid) => {
