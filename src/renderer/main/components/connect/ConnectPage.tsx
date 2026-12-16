@@ -13,7 +13,9 @@ import isStrBlank from 'licia/isStrBlank'
 import isEmpty from 'licia/isEmpty'
 import { notify } from 'share/renderer/lib/util'
 import { t } from 'common/util'
+import { ILanScanOptions } from 'common/types'
 import CodePairModal from './CodePairModal'
+import LanScanModal from './LanScanModal'
 import Style from './ConnectPage.module.scss'
 import store from '../../store'
 import { isOnlineDevice, isRemoteDevice } from '../../lib/util'
@@ -102,6 +104,10 @@ export default observer(function ConnectPage() {
   const [scanning, setScanning] = useState(false)
   const [portScanning, setPortScanning] = useState(false)
   const [connecting, setConnecting] = useState(false)
+  const [lanOptions, setLanOptions] = useState<ILanScanOptions>({
+    mdns: true,
+  })
+  const [lanOptionsOpen, setLanOptionsOpen] = useState(false)
   const [progress, setProgress] = useState('')
   const [lanProgress, setLanProgress] = useState('')
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -115,6 +121,15 @@ export default observer(function ConnectPage() {
       progressSink = null
       lanSink = null
     }
+  }, [])
+
+  useEffect(() => {
+    main
+      .getMainStore('lanScanOptions')
+      .then((saved) => {
+        if (saved && typeof saved === 'object') setLanOptions(saved)
+      })
+      .catch(() => undefined)
   }, [])
 
   useResizeSensor(wrapRef, () => gridRef.current?.fit())
@@ -200,12 +215,12 @@ export default observer(function ConnectPage() {
     }
   }
 
-  async function scanLan() {
+  async function scanLan(options: ILanScanOptions = lanOptions) {
     if (scanning) return
 
     setScanning(true)
     try {
-      const result = await main.scanLanDevices()
+      const result = await main.scanLanDevices(options)
       const connected = result.found.filter((item) => item.connected).length
 
       if (!result.found.length) {
@@ -302,7 +317,13 @@ export default observer(function ConnectPage() {
             scanning ? lanProgress || t('connectScanning') : t('connectLan')
           }
           title={scanning ? lanProgress : undefined}
-          onClick={scanLan}
+          onClick={() => scanLan()}
+          disabled={scanning}
+        />
+        <ToolButton
+          icon="icon-setting"
+          title={t('lanAdvanced')}
+          onClick={() => setLanOptionsOpen(true)}
           disabled={scanning}
         />
         <ToolSeparator />
@@ -391,6 +412,17 @@ export default observer(function ConnectPage() {
       <CodePairModal
         visible={store.activeModal === 'pair'}
         onClose={() => store.closeModal('pair')}
+      />
+      <LanScanModal
+        visible={lanOptionsOpen}
+        options={lanOptions}
+        onClose={() => setLanOptionsOpen(false)}
+        onApply={(next) => {
+          setLanOptions(next)
+          setLanOptionsOpen(false)
+          main.setMainStore('lanScanOptions', next).catch(() => undefined)
+          scanLan(next)
+        }}
       />
     </Page>
   )

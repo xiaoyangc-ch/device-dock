@@ -192,12 +192,38 @@ export type IpcGetTopPackage = (deviceId: string) => Promise<{
   pid: number
 }>
 
+export type IpcTrimCaches = (deviceId: string) => Promise<void>
+export type IpcSetLandscape = (deviceId: string) => Promise<void>
+export type IpcSetBrightness = (
+  deviceId: string,
+  percent: number,
+) => Promise<void>
+
 export type IpcGetProcesses = (deviceId: string) => Promise<IProcess[]>
 export type IpcGetFileUrl = (deviceId: string, path: string) => Promise<string>
 
-export type IpcScanLanDevices = () => Promise<{
+export interface ILanScanInterface {
+  name: string
+  address: string
+  netmask: string
+  cidr: string
+  hosts: number
+}
+
+export interface ILanScanOptions {
+  interfaces?: string[]
+  cidrs?: string[]
+  mdns?: boolean
+}
+
+export type IpcGetLanScanInterfaces = () => Promise<ILanScanInterface[]>
+
+export type IpcScanLanDevices = (options?: ILanScanOptions) => Promise<{
   scanned: number
   found: { id: string; connected: boolean }[]
+  mdns: number
+  interfaces: string[]
+  networks: string[]
 }>
 
 // 单个 IP 的端口扫描：先扫 ADB 常用段，扫不到再扫 1-65535

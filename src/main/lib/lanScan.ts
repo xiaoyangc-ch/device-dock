@@ -1,10 +1,21 @@
 /**
- * 局域网 ADB 扫描：枚举本机所有 IPv4 网段的 /24（大网段不整段扫），
- * 并发探测 5555，再用 adb connect 确认。
+ * 局域网 ADB 发现：
+ * - 枚举物理网卡，自动跳过 VPN/隧道网卡；
+ * - 并发探测 5555，再用 adb connect 确认；
+ * - 同时读取 ADB mDNS，补上无线调试的随机端口；
+ * - 支持选择网卡和自定义 IP/CIDR。
  */
 import net from 'node:net'
 import os from 'node:os'
 import log from 'share/common/log'
+import { ILanScanInterface, ILanScanOptions } from 'common/types'
+import {
+  interfaceCidr,
+  isScannableInterface,
+  parseAdbMdnsServices,
+  parseLanTargets,
+  subnetHosts,
+} from 'common/lanScan'
 import { spawnAdb } from './adb/base'
 
 const logger = log('lanScan')
@@ -12,63 +23,62 @@ const logger = log('lanScan')
 const ADB_PORT = 5555
 const PROBE_TIMEOUT = 350
 const CONCURRENCY = 128
-// 单个网段最多扫这么多地址：/22 约 1022 个，够用又不至于把办公网扫穿
-const MAX_HOSTS = 1024
 
-function ipToNum(ip: string) {
-  return ip.split('.').reduce((n, part) => (n << 8) + Number(part), 0) >>> 0
-}
-
-function numToIp(n: number) {
-  return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.')
-}
-
-export function subnetHosts(ip: string, netmask: string): string[] {
-  const ipNum = ipToNum(ip)
-  const maskNum = ipToNum(netmask)
-  const network = (ipNum & maskNum) >>> 0
-  const broadcast = (network | (~maskNum >>> 0)) >>> 0
-
-  let start = network + 1
-  let end = broadcast - 1
-  if (end < start) return []
-
-  // 大网段（/16 之类）只扫本机所在 /24，避免几万个探测把网络打满
-  if (end - start + 1 > MAX_HOSTS) {
-    const base = (ipNum & 0xffffff00) >>> 0
-    start = base + 1
-    end = base + 254
-  }
-
-  const hosts: string[] = []
-  for (let n = start; n <= end; n++) {
-    const host = numToIp(n)
-    if (host === ip) continue
-    if (host.endsWith('.0') || host.endsWith('.255')) continue
-    hosts.push(host)
-  }
-  return hosts
-}
-
-function localCandidates(): string[] {
+export function listLanInterfaces(): ILanScanInterface[] {
+  const result: ILanScanInterface[] = []
   const seen = new Set<string>()
-  const hosts: string[] = []
-
   const nets = os.networkInterfaces()
   for (const name of Object.keys(nets)) {
+    if (!isScannableInterface(name)) continue
     for (const ni of nets[name] || []) {
       if (ni.family !== 'IPv4' || ni.internal) continue
       if (ni.address.startsWith('127.') || ni.address.startsWith('169.254.')) {
         continue
       }
-      for (const host of subnetHosts(ni.address, ni.netmask)) {
-        if (seen.has(host)) continue
-        seen.add(host)
-        hosts.push(host)
-      }
+      const cidr = interfaceCidr(ni.address, ni.netmask)
+      const key = `${name}:${cidr}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push({
+        name,
+        address: ni.address,
+        netmask: ni.netmask,
+        cidr,
+        hosts: subnetHosts(ni.address, ni.netmask).length,
+      })
     }
   }
-  return hosts
+  return result
+}
+
+function localCandidates(selected?: string[]): {
+  hosts: string[]
+  interfaces: string[]
+  networks: string[]
+} {
+  const all = listLanInterfaces()
+  let use = all
+  if (selected !== undefined) {
+    const wanted = new Set(selected)
+    use = all.filter((item) => wanted.has(item.name))
+    // 保存的网卡名已不存在（换网/Dock）时，回到全部物理网卡
+    if (!use.length && selected.length) use = all
+  }
+
+  const seen = new Set<string>()
+  const hosts: string[] = []
+  for (const item of use) {
+    for (const host of subnetHosts(item.address, item.netmask)) {
+      if (seen.has(host)) continue
+      seen.add(host)
+      hosts.push(host)
+    }
+  }
+  return {
+    hosts,
+    interfaces: [...new Set(use.map((item) => item.name))],
+    networks: [...new Set(use.map((item) => item.cidr))],
+  }
 }
 
 function probe(host: string, port: number): Promise<boolean> {
@@ -91,7 +101,7 @@ function probe(host: string, port: number): Promise<boolean> {
 async function forEachLimit<T>(
   items: T[],
   limit: number,
-  fn: (item: T, index: number) => Promise<void>
+  fn: (item: T, index: number) => Promise<void>,
 ) {
   let next = 0
   const workers = Array.from(
@@ -102,9 +112,20 @@ async function forEachLimit<T>(
         if (index >= items.length) return
         await fn(items[index], index)
       }
-    }
+    },
   )
   await Promise.all(workers)
+}
+
+async function discoverMdns(): Promise<string[]> {
+  try {
+    const result = await spawnAdb(['mdns', 'services'], 8000)
+    if (result.code !== 0 || result.timedOut) return []
+    return parseAdbMdnsServices(result.stdout)
+  } catch (e) {
+    logger.warn('adb mdns discovery failed', e)
+    return []
+  }
 }
 
 export type LanScanProgress = {
@@ -114,18 +135,37 @@ export type LanScanProgress = {
 }
 
 export async function scanLan(
-  onProgress?: (progress: LanScanProgress) => void
+  options: ILanScanOptions = {},
+  onProgress?: (progress: LanScanProgress) => void,
 ): Promise<{
   scanned: number
   found: { id: string; connected: boolean }[]
+  mdns: number
+  interfaces: string[]
+  networks: string[]
 }> {
-  const hosts = localCandidates()
-  const open: string[] = []
+  const local = localCandidates(options.interfaces)
+  const customHosts: string[] = []
+  const customNetworks: string[] = []
+  const seenHosts = new Set(local.hosts)
+  for (const target of options.cidrs || []) {
+    const parsed = parseLanTargets(target)
+    customNetworks.push(...parsed.networks)
+    for (const host of parsed.hosts) {
+      if (seenHosts.has(host)) continue
+      seenHosts.add(host)
+      customHosts.push(host)
+    }
+  }
+
+  const hosts = [...local.hosts, ...customHosts]
+  const useMdns = options.mdns !== false
+  const openHosts: string[] = []
   let probed = 0
   let lastProbeReport = 0
 
-  await forEachLimit(hosts, CONCURRENCY, async (host) => {
-    if (await probe(host, ADB_PORT)) open.push(host)
+  const probePromise = forEachLimit(hosts, CONCURRENCY, async (host) => {
+    if (await probe(host, ADB_PORT)) openHosts.push(host)
     probed++
     const now = Date.now()
     if (
@@ -136,15 +176,25 @@ export async function scanLan(
       onProgress({ phase: 'probe', done: probed, total: hosts.length })
     }
   })
+  const mdnsPromise = useMdns ? discoverMdns() : Promise.resolve([])
+  await probePromise
+  const mdnsEndpoints = await mdnsPromise
 
-  // 先并行探测，再并发 connect：串行 connect 遇到不可达设备会一台等 8 秒
-  open.sort((a, b) => ipToNum(a) - ipToNum(b))
-  const found: { id: string; connected: boolean }[] = new Array(open.length)
+  const endpoints = new Set(openHosts.map((host) => `${host}:${ADB_PORT}`))
+  const mdnsOnly: string[] = []
+  for (const endpoint of mdnsEndpoints) {
+    if (endpoints.has(endpoint)) continue
+    endpoints.add(endpoint)
+    mdnsOnly.push(endpoint)
+  }
+  const targets = [...endpoints].sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true }),
+  )
+  const found: { id: string; connected: boolean }[] = new Array(targets.length)
   let connectedDone = 0
   let lastConnectReport = 0
 
-  await forEachLimit(open, 4, async (ip, index) => {
-    const id = `${ip}:${ADB_PORT}`
+  await forEachLimit(targets, 4, async (id, index) => {
     try {
       const result = await spawnAdb(['connect', id], 8000)
       const out = `${result.stdout || ''}\n${result.stderr || ''}`
@@ -159,16 +209,22 @@ export async function scanLan(
     const now = Date.now()
     if (
       onProgress &&
-      (now - lastConnectReport > 100 || connectedDone === open.length)
+      (now - lastConnectReport > 100 || connectedDone === targets.length)
     ) {
       lastConnectReport = now
       onProgress({
         phase: 'connect',
         done: connectedDone,
-        total: open.length,
+        total: targets.length,
       })
     }
   })
 
-  return { scanned: hosts.length, found: found.filter(Boolean) }
+  return {
+    scanned: hosts.length,
+    found: found.filter(Boolean),
+    mdns: mdnsOnly.length,
+    interfaces: local.interfaces,
+    networks: [...local.networks, ...customNetworks],
+  }
 }

@@ -5,6 +5,7 @@
 import { observer } from 'mobx-react-lite'
 import Style from './Overview.module.scss'
 import { JSX, useEffect, useRef, useState } from 'react'
+import LunaModal from 'luna-modal'
 import isEmpty from 'licia/isEmpty'
 import fileSize from 'licia/fileSize'
 import types from 'licia/types'
@@ -15,16 +16,20 @@ import copy from 'licia/copy'
 import { getOverview } from '../../lib/overview'
 import { PannelLoading } from '../common/loading'
 import FontAdjustModal from './FontAdjustModal'
+import BrightnessModal from './BrightnessModal'
 import PortMappingModal from './PortMappingModal'
 import RemoteControllerModal from './RemoteControllerModal'
 import toBool from 'licia/toBool'
 import PageToolbar, { Page, ToolButton, ToolSpace } from '../layout/PageToolbar'
+import { isOnlineDevice } from '../../lib/util'
 
 export default observer(function Overview() {
   const [isLoading, setIsLoading] = useState(false)
   const [overview, setOverview] = useState<
     types.PlainObj<string | number | boolean>
   >({})
+  const [targetPackage, setTargetPackage] = useState('')
+  const [quickBusy, setQuickBusy] = useState('')
 
   // 切设备时旧请求可能后到：只认最后一次，别让上一台的数据盖住新设备
   const loadSeq = useRef(0)
@@ -36,10 +41,25 @@ export default observer(function Overview() {
   // 普通 refresh 会直接 return，新设备就再也没机会加载
   useEffect(() => {
     setOverview({})
+    setTargetPackage('')
     refresh(true)
     return () => {
       if (rootRefreshTimer.current) clearTimeout(rootRefreshTimer.current)
       rootRefreshTimer.current = null
+    }
+  }, [device?.id, device?.type])
+
+  useEffect(() => {
+    if (!device || !isOnlineDevice(device)) return
+    let alive = true
+    main
+      .getTopPackage(device.id)
+      .then((result) => {
+        if (alive) setTargetPackage(result.name || '')
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
     }
   }, [device?.id, device?.type])
 
@@ -82,6 +102,58 @@ export default observer(function Overview() {
         icon: 'error',
       })
     }
+  }
+
+  async function runQuick(name: string, action: () => Promise<void>) {
+    if (!device || !isOnlineDevice(device) || quickBusy) return
+    setQuickBusy(name)
+    try {
+      await action()
+    } catch (e: any) {
+      notify(t('commonErr') + (e?.message ? `：${e.message}` : ''), {
+        icon: 'error',
+      })
+    } finally {
+      setQuickBusy('')
+    }
+  }
+
+  async function restartTarget() {
+    if (!device) return
+    await runQuick('restart', async () => {
+      const top = await main.getTopPackage(device.id)
+      if (!top.name) throw new Error(t('quickNoTarget'))
+      setTargetPackage(top.name)
+      await main.stopPackage(device.id, top.name)
+      await main.startPackage(device.id, top.name)
+      notify(t('quickRestartOk', { name: top.name }), { icon: 'success' })
+    })
+  }
+
+  async function trimCaches() {
+    if (!device) return
+    await runQuick('cache', async () => {
+      await main.trimCaches(device.id)
+      notify(t('quickCacheOk'), { icon: 'success' })
+    })
+  }
+
+  async function setLandscape() {
+    if (!device) return
+    await runQuick('landscape', async () => {
+      await main.setLandscape(device.id)
+      notify(t('quickLandscapeOk'), { icon: 'success' })
+    })
+  }
+
+  async function rebootDevice() {
+    if (!device) return
+    const confirmed = await LunaModal.confirm(t('quickRebootConfirm'))
+    if (!confirmed) return
+    await runQuick('reboot', async () => {
+      await main.rebootDevice(device.id)
+      notify(t('quickRebootOk'), { icon: 'success' })
+    })
   }
 
   function metric(
@@ -188,6 +260,58 @@ export default observer(function Overview() {
           )}
         </div>
 
+        <section className={Style.quickActions}>
+          <div className={Style.quickHead}>
+            <span>{t('quickActions')}</span>
+            <span className={Style.quickTarget} title={targetPackage}>
+              {t('quickTargetApp')}：{targetPackage || '--'}
+            </span>
+          </div>
+          <div className={Style.quickGrid}>
+            <button
+              className={Style.quickAction}
+              disabled={!!quickBusy || !isOnlineDevice(device)}
+              onClick={restartTarget}
+            >
+              <span className="icon-refresh" />
+              <span>{t('quickRestartApp')}</span>
+            </button>
+            <button
+              className={Style.quickAction}
+              disabled={!!quickBusy || !isOnlineDevice(device)}
+              title={t('quickCacheHint')}
+              onClick={trimCaches}
+            >
+              <span className="icon-clear" />
+              <span>{t('quickTrimCaches')}</span>
+            </button>
+            <button
+              className={Style.quickAction}
+              disabled={!!quickBusy || !isOnlineDevice(device)}
+              onClick={setLandscape}
+            >
+              <span className="icon-rotate-right" />
+              <span>{t('quickLandscape')}</span>
+            </button>
+            <button
+              className={Style.quickAction}
+              disabled={!!quickBusy || !isOnlineDevice(device)}
+              onClick={() => store.openModal('brightness')}
+            >
+              <span className="icon-screen-on" />
+              <span>{t('quickBrightness')}</span>
+            </button>
+            <button
+              className={Style.quickAction + ' ' + Style.quickDanger}
+              disabled={!!quickBusy || !isOnlineDevice(device)}
+              onClick={rebootDevice}
+            >
+              <span className="icon-power" />
+              <span>{t('quickReboot')}</span>
+            </button>
+          </div>
+        </section>
+
         <div className={Style.sheet}>
           <section className={Style.section}>
             <div className={Style.sectionTitle}>{t('groupDevice')}</div>
@@ -243,6 +367,14 @@ export default observer(function Overview() {
           onClose={() => {
             store.closeModal('fontAdjust')
             refresh()
+          }}
+        />
+        <BrightnessModal
+          visible={store.activeModal === 'brightness'}
+          initialValue={Number(overview.brightness) || 0}
+          onClose={() => {
+            store.closeModal('brightness')
+            setTimeout(() => refresh(), 350)
           }}
         />
       </div>

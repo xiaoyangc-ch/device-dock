@@ -25,7 +25,8 @@ import * as webCast from './webCast'
 import * as logcat from './adb/logcat'
 import * as shellAdb from './adb/shell'
 import * as server from './adb/server'
-import { scanLan } from './lanScan'
+import { listLanInterfaces, scanLan } from './lanScan'
+import * as controls from './adb/controls'
 import { scanHostPorts, cancelPortScan } from './portScan'
 import * as packageAdb from './adb/package'
 import * as file from './adb/file'
@@ -165,7 +166,13 @@ export async function getOverview(deviceId: string) {
     getCpus(deviceId, false),
     shell(
       deviceId,
-      ['uname -r', 'settings get system font_scale', 'dumpsys wifi', 'ip addr'],
+      [
+        'uname -r',
+        'settings get system font_scale',
+        'settings get system screen_brightness',
+        'dumpsys wifi',
+        'ip addr',
+      ],
       30000,
     ) as Promise<string[]>,
     shell(
@@ -181,7 +188,7 @@ export async function getOverview(deviceId: string) {
       30000,
     ) as Promise<string[]>,
   ])
-  const [kernelVersion, fontScale, wifi, ipOut] = baseInfo
+  const [kernelVersion, fontScale, brightnessRaw, wifi, ipOut] = baseInfo
   const [wmSize, wmDensity, memInfo, diskStats, dfInfo, idOut] = sysInfo
 
   const net = parseIpAndMac(ipOut)
@@ -199,6 +206,10 @@ export async function getOverview(deviceId: string) {
     cpuNum: cpus.length,
     kernelVersion,
     fontScale: fontScale === 'null' ? 0 : Number(fontScale) || 0,
+    brightness: Math.max(
+      0,
+      Math.min(100, Math.round(((Number(brightnessRaw) || 0) * 100) / 255)),
+    ),
     wifi: parseWifiSsid(wifi) || net.netType,
     ip: net.ip,
     mac: net.mac,
@@ -736,10 +747,14 @@ export async function init() {
   file.init(client)
   fps.init()
   port.init(client)
+  controls.init()
 
   handleEvent('getDevices', getDevices)
-  handleEvent('scanLanDevices', () =>
-    scanLan((progress) => window.sendTo('main', 'lanScanProgress', progress)),
+  handleEvent('getLanScanInterfaces', async () => listLanInterfaces())
+  handleEvent('scanLanDevices', (options) =>
+    scanLan(options || {}, (progress) =>
+      window.sendTo('main', 'lanScanProgress', progress),
+    ),
   )
   handleEvent('scanDevicePorts', scanDevicePorts)
   handleEvent('cancelPortScan', cancelDevicePortScan)

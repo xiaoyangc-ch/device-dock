@@ -79,6 +79,100 @@
   text-overflow: ellipsis;
 }
 
+.quickActions {
+  margin-top: 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-surface);
+  overflow: hidden;
+}
+
+.quickHead {
+  min-height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--ui-border);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ui-text-3);
+}
+
+.quickTarget {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 9.5px var(--ui-mono);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ui-text-3);
+}
+
+.quickGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px;
+}
+
+.quickAction {
+  min-width: 0;
+  height: 38px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: var(--ui-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--ui-text-2);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: default;
+
+  span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :global([class^='icon-']),
+  :global([class*=' icon-']) {
+    flex: none;
+    font-size: 14px;
+    color: var(--ui-text-3);
+  }
+
+  &:hover:not(:disabled) {
+    border-color: var(--ui-accent);
+    background: var(--ui-accent-soft);
+    color: var(--ui-accent-ink);
+
+    :global([class^='icon-']),
+    :global([class*=' icon-']) {
+      color: var(--ui-accent);
+    }
+  }
+
+  &:disabled {
+    opacity: 0.45;
+  }
+}
+
+.quickDanger {
+  color: var(--ui-red);
+
+  :global([class^='icon-']),
+  :global([class*=' icon-']) {
+    color: var(--ui-red);
+  }
+}
+
 .sheet {
   margin-top: 22px;
 }
