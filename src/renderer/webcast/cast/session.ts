@@ -47,6 +47,7 @@ export interface SessionMetrics {
 export interface SessionHooks {
   onState: (state: SessionState, detail?: string) => void
   onToast: (message: string) => void
+  onAudioUnavailable: (message: string) => void
   onVideo: (element: HTMLVideoElement, width: number, height: number) => void
   onSize: (width: number, height: number) => void
   onClipboard: (text: string) => void
@@ -175,7 +176,9 @@ export class CastSession {
     await this.attachVideo(options, this.video.stream)
     if (config.audio && this.audio) {
       this.attachAudio(options, this.audio.stream).catch((e: Error) => {
-        if (!this.disposed) this.hooks.onToast(e.message || '音频流不可用')
+        if (!this.disposed) {
+          this.hooks.onAudioUnavailable(e.message || '音频流不可用')
+        }
       })
     }
   }

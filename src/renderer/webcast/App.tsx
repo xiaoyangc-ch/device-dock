@@ -75,6 +75,7 @@ export default function App() {
   const unbindRef = useRef<Array<() => void>>([])
   const imeRef = useRef('')
   const configRef = useRef<CastConfig>(DEFAULT_CONFIG)
+  const deviceSdkRef = useRef(0)
   const startedAtRef = useRef(0)
   const retryCountRef = useRef(0)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -86,6 +87,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [pin, setPin] = useState(false)
   const [config, setConfig] = useState<CastConfig>(DEFAULT_CONFIG)
+  const [deviceSdk, setDeviceSdk] = useState(0)
+  const [deviceAndroid, setDeviceAndroid] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [displaysOpen, setDisplaysOpen] = useState(false)
   const [displays, setDisplays] = useState<{ id: number; name: string }[]>([])
@@ -93,6 +96,17 @@ export default function App() {
   const [recording, setRecording] = useState(false)
   const [generation, setGeneration] = useState(0)
   const [stats, setStats] = useState<CastStats | null>(null)
+
+  function audioUnavailableMessage() {
+    const sdk = deviceSdkRef.current
+    if (sdk === 30) {
+      return 'Android 11 音频捕获失败：请先解锁设备屏幕，再重新开启音频'
+    }
+    if (sdk > 30) {
+      return '设备未提供内部音频捕获通道，可能被厂商系统禁用'
+    }
+    return '当前设备不支持内部音频捕获，需要 Android 11 及以上系统'
+  }
 
   function showToast(message: string) {
     setToast(message)
@@ -161,6 +175,26 @@ export default function App() {
       }
       if (cancelled) return
 
+      // 内部音频捕获是 Android 11（API 30）才开放的能力；扬声器能响不代表系统允许录音。
+      try {
+        const devices = await main.getDevices()
+        const current = devices.find((item) => item.id === deviceId)
+        const sdk = Number(current?.sdkVersion) || 0
+        deviceSdkRef.current = sdk
+        setDeviceSdk(sdk)
+        setDeviceAndroid(current?.androidVersion || '')
+        if (sdk > 0 && sdk < 30 && configRef.current.audio) {
+          const next = { ...configRef.current, audio: false }
+          configRef.current = next
+          setConfig(next)
+          main.setScreencastStore('deviceCast', next).catch(() => undefined)
+          showToast('当前 Android 版本不支持内部音频转发，已关闭音频')
+        }
+      } catch {
+        // 读不到版本时仍允许尝试，后续失败会给出厂商限制提示
+      }
+      if (cancelled) return
+
       startedAtRef.current = Date.now()
       setError('')
       setStats(null)
@@ -181,6 +215,11 @@ export default function App() {
         },
         onToast: (message) => {
           if (!cancelled) showToast(message)
+        },
+        onAudioUnavailable: () => {
+          if (cancelled) return
+          applyConfig({ ...configRef.current, audio: false })
+          showToast(audioUnavailableMessage())
         },
         onSize: () => {},
         onClipboard: (text) => {
@@ -306,7 +345,7 @@ export default function App() {
     // 关掉音频并重启会话，优先保证画面可用。
     if (e instanceof AudioUnavailableError && configRef.current.audio) {
       applyConfig({ ...configRef.current, audio: false })
-      showToast('设备音频通道不可用，已关闭音频并重连画面')
+      showToast(audioUnavailableMessage())
       setGeneration((value) => value + 1)
       return
     }
@@ -373,6 +412,9 @@ export default function App() {
   }
 
   function saveSettings(next: CastConfig) {
+    if (deviceSdkRef.current > 0 && deviceSdkRef.current < 30) {
+      next = { ...next, audio: false }
+    }
     // 用户重新选 H.265 就再给一次机会（可能换了设备或分辨率）
     if (next.codec === 'h265') h265FallbackRef.current = false
     adaptiveRef.current = createAdaptiveState()
@@ -662,6 +704,8 @@ export default function App() {
       {settingsOpen && (
         <SettingsDialog
           value={config}
+          deviceSdk={deviceSdk}
+          deviceAndroid={deviceAndroid}
           onCancel={() => setSettingsOpen(false)}
           onSave={saveSettings}
           onReboot={() => {
@@ -688,6 +732,8 @@ export default function App() {
 
 function SettingsDialog(props: {
   value: CastConfig
+  deviceSdk: number
+  deviceAndroid: string
   onCancel: () => void
   onSave: (value: CastConfig) => void
   onReboot: () => void
@@ -695,6 +741,16 @@ function SettingsDialog(props: {
   const [draft, setDraft] = useState<CastConfig>(props.value)
   const mode = normalizeQualityMode(draft.qualityMode)
   const manualDisabled = mode !== 'custom'
+  const audioUnsupported = props.deviceSdk > 0 && props.deviceSdk < 30
+  const audioHint = audioUnsupported
+    ? `当前 ${
+        props.deviceAndroid ? `Android ${props.deviceAndroid}` : `API ${props.deviceSdk}`
+      } 不支持内部音频捕获；仅 Android 11 及以上可用。`
+    : props.deviceSdk === 30
+      ? 'Android 11 请先解锁设备屏幕再开启音频，启动时可能短暂显示系统提示。'
+      : props.deviceSdk > 30
+        ? 'Android 12+ 标准支持；若仍失败，通常是厂商系统禁用了内部音频捕获。'
+        : '内部音频转发需要 Android 11 及以上；设备不支持时只保留画面。'
 
   return (
     <div className={Style.castOverlay} onClick={props.onCancel}>
@@ -791,7 +847,8 @@ function SettingsDialog(props: {
         <label className={Style.castField}>
           <span>音频</span>
           <select
-            value={draft.audio ? 'on' : 'off'}
+            disabled={audioUnsupported}
+            value={!audioUnsupported && draft.audio ? 'on' : 'off'}
             onChange={(e) =>
               setDraft({ ...draft, audio: e.target.value === 'on' })
             }
@@ -800,9 +857,7 @@ function SettingsDialog(props: {
             <option value="on">转发设备声音（实验）</option>
           </select>
         </label>
-        <div className={Style.castFieldHint}>
-          开启后使用 Opus 48kHz 独立音频通道；设备不支持时只保留画面
-        </div>
+        <div className={Style.castFieldHint}>{audioHint}</div>
         <div className={Style.castDialogActions}>
           <button className={Style.castReboot} onClick={props.onReboot}>
             重启设备
