@@ -184,11 +184,18 @@ export default function App() {
           configRef.current = {
             ...DEFAULT_CONFIG,
             ...stored,
+            // 每次打开都从主屏开始；副屏仅作当前会话手动选择，避免旧 HDMI 配置导致黑屏。
+            displayId: 0,
             // 老版本没有画质模式：保留原手动参数，不偷偷改成自动
             qualityMode: normalizeQualityMode(stored.qualityMode),
           }
           setConfig(configRef.current)
           setAudioMuted(!!configRef.current.audioMuted)
+          if (stored.displayId) {
+            main
+              .setScreencastStore('deviceCast', configRef.current)
+              .catch(() => undefined)
+          }
         }
       } catch {
         // 读不到就用默认值
@@ -268,6 +275,12 @@ export default function App() {
           if (cancelled) return
           applyConfig({ ...configRef.current, audio: false })
           showToast(audioUnavailableMessage())
+        },
+        onDisplayIdle: () => {
+          if (cancelled || !configRef.current.displayId) return
+          applyConfig({ ...configRef.current, displayId: 0 })
+          showToast('副屏暂无画面，已自动切回主屏')
+          setGeneration((value) => value + 1)
         },
         onSize: () => {},
         onClipboard: (text) => {

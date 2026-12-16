@@ -53,6 +53,7 @@ export interface SessionHooks {
   onState: (state: SessionState, detail?: string) => void
   onToast: (message: string) => void
   onAudioUnavailable: (message: string) => void
+  onDisplayIdle: () => void
   onVideo: (element: HTMLVideoElement, width: number, height: number) => void
   onSize: (width: number, height: number) => void
   onClipboard: (text: string) => void
@@ -96,6 +97,7 @@ export class CastSession {
   }[] = []
   private audioQueuedFrames = 0
   private audioPumpTimer: ReturnType<typeof setInterval> | null = null
+  private activeDisplayId = 0
 
   constructor(
     private readonly deviceId: string,
@@ -131,6 +133,7 @@ export class CastSession {
   async start(config: CastConfig) {
     this.setState('connecting')
     this.audioMuted = !!config.audioMuted
+    this.activeDisplayId = config.displayId || 0
 
     // 先停上一路：server/forward 的清理要是晚于新会话启动，会把新会话踢掉
     await this.stopTransport()
@@ -387,6 +390,11 @@ export class CastSession {
 
     this.firstFrameTimer = setTimeout(() => {
       if (this.disposed) return
+
+      if (this.activeDisplayId !== 0) {
+        this.hooks.onDisplayIdle()
+        return
+      }
 
       this.setState('live')
       this.hooks.onToast('该信号源暂无画面输出')
