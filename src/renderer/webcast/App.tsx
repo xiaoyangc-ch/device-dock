@@ -44,6 +44,8 @@ const DEFAULT_CONFIG: CastConfig = {
   codec: 'h264',
   displayId: 0,
   audio: false,
+  audioMuted: false,
+  recordingDirectory: '',
   qualityMode: 'auto',
 }
 
@@ -58,9 +60,13 @@ interface CastStats {
   maxFps: number
   qualityMode: QualityMode
   autoLevel: number
+  audioBitrate: number
+  audioBufferMs: number
+  audioMuted: boolean
 }
 
-const MAX_AUTO_RETRIES = 2
+const MAX_RETRY_DELAY = 10000
+const STABLE_RESET_MS = 10000
 const QUIET_RETRY_WINDOW = 10000
 const TOAST_TTL = 3000
 
@@ -79,7 +85,12 @@ export default function App() {
   const startedAtRef = useRef(0)
   const retryCountRef = useRef(0)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stableTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const adaptiveRef = useRef(createAdaptiveState())
+  const qualitySwitchRef = useRef<{ bitRate: number; maxFps: number } | null>(
+    null,
+  )
+  const preserveFrameRef = useRef(false)
   // 设备不支持 HEVC 时只自动回退一次，避免用户故意选 H.265 时被无声改掉
   const h265FallbackRef = useRef(false)
 
@@ -94,6 +105,14 @@ export default function App() {
   const [displays, setDisplays] = useState<{ id: number; name: string }[]>([])
   const [toast, setToast] = useState('')
   const [recording, setRecording] = useState(false)
+  const [recordingPaused, setRecordingPaused] = useState(false)
+  const [recordingElapsed, setRecordingElapsed] = useState(0)
+  const [recordingBytes, setRecordingBytes] = useState(0)
+  const [audioMuted, setAudioMuted] = useState(false)
+  const [switchNotice, setSwitchNotice] = useState<{
+    bitRate: number
+    maxFps: number
+  } | null>(null)
   const [generation, setGeneration] = useState(0)
   const [stats, setStats] = useState<CastStats | null>(null)
 
@@ -169,6 +188,7 @@ export default function App() {
             qualityMode: normalizeQualityMode(stored.qualityMode),
           }
           setConfig(configRef.current)
+          setAudioMuted(!!configRef.current.audioMuted)
         }
       } catch {
         // 读不到就用默认值
@@ -203,15 +223,43 @@ export default function App() {
       // 旧会话只清本地资源：设备端 server 由新会话 start() 统一停，
       // 否则旧会话的异步清理可能把刚起来的这一路踢掉
       sessionRef.current?.disposeLocal()
-      for (const video of videosRef.current) video.remove()
-      videosRef.current = []
+      const keepLastFrame =
+        !!qualitySwitchRef.current || preserveFrameRef.current
+      if (keepLastFrame) {
+        for (const video of videosRef.current) {
+          video.classList.add(Style.castVideoPrevious)
+        }
+      } else {
+        for (const video of videosRef.current) video.remove()
+        videosRef.current = []
+      }
 
       const session: CastSession = new CastSession(deviceId, {
         onState: (next, detail) => {
           if (cancelled) return
 
           setState(next)
-          if (next === 'failed' && detail) setError(detail)
+          if (next === 'live') {
+            setError('')
+            qualitySwitchRef.current = null
+            preserveFrameRef.current = false
+            setSwitchNotice(null)
+            const current = session.videoEl
+            for (const video of videosRef.current) {
+              if (video !== current) video.remove()
+            }
+            videosRef.current = current ? [current] : []
+            if (stableTimerRef.current) clearTimeout(stableTimerRef.current)
+            stableTimerRef.current = setTimeout(() => {
+              stableTimerRef.current = null
+              retryCountRef.current = 0
+            }, STABLE_RESET_MS)
+          }
+          if (next === 'failed') {
+            const message = detail || '投屏连接中断'
+            setError(message)
+            handleStartFailure(new Error(message))
+          }
         },
         onToast: (message) => {
           if (!cancelled) showToast(message)
@@ -260,8 +308,19 @@ export default function App() {
         deviceId,
         () => session.videoEl,
         {
-          onState: (active) => {
-            if (!cancelled) setRecording(active)
+          onState: (active, paused) => {
+            if (cancelled) return
+            setRecording(active)
+            setRecordingPaused(paused)
+            if (!active) {
+              setRecordingElapsed(0)
+              setRecordingBytes(0)
+            }
+          },
+          onStats: ({ elapsedMs, bytes }) => {
+            if (cancelled) return
+            setRecordingElapsed(elapsedMs)
+            setRecordingBytes(bytes)
           },
           onToast: showToast,
         },
@@ -276,7 +335,6 @@ export default function App() {
       }
       try {
         await session.start(sessionConfig)
-        if (!cancelled) retryCountRef.current = 0
         if (cancelled) return
 
         metricsTimer = setInterval(() => {
@@ -305,6 +363,11 @@ export default function App() {
           if (!decision.direction) return
           adapting = true
           const next = effectiveQuality(configRef.current, decision.state.level)
+          qualitySwitchRef.current = {
+            bitRate: next.bitRate,
+            maxFps: next.maxFps,
+          }
+          setSwitchNotice(qualitySwitchRef.current)
           showToast(
             decision.direction === 'down'
               ? `检测到卡顿，自动降到 ${next.bitRate / 1_000_000} Mbps / ${next.maxFps} FPS`
@@ -324,6 +387,10 @@ export default function App() {
       if (metricsTimer) {
         clearInterval(metricsTimer)
         metricsTimer = null
+      }
+      if (stableTimerRef.current) {
+        clearTimeout(stableTimerRef.current)
+        stableTimerRef.current = null
       }
       unbindKeys?.()
 
@@ -361,40 +428,40 @@ export default function App() {
       return
     }
 
-    // 刚起来的 10 秒内断线不提示：设备重启 adb 时这很常见
-    const quiet = Date.now() - startedAtRef.current < QUIET_RETRY_WINDOW
-    if (retryCountRef.current < MAX_AUTO_RETRIES) {
-      retryCountRef.current += 1
-      if (!quiet) {
-        showToast(`连接断开，正在第 ${retryCountRef.current} 次重连…`)
-      }
-      setState('connecting')
-
-      retryTimerRef.current = setTimeout(() => {
-        retryTimerRef.current = null
-        setGeneration((value) => value + 1)
-      }, 1200)
-      return
-    }
-
-    setState('failed')
-    setError(
-      /ExactReadable ended/i.test(message)
-        ? configRef.current.codec === 'h265'
-          ? '投屏流意外中断：该设备不支持 H.265 硬件编码，请改用 H.264'
-          : '投屏流意外中断：设备端编码器异常（可点下方「重新连接」）'
-        : message,
+    // 网络抖动、设备重启、ADB 服务恢复都按指数退避持续重连；稳定 10 秒后才清零计数。
+    retryCountRef.current += 1
+    const delay = Math.min(
+      1000 * 2 ** Math.max(0, retryCountRef.current - 1),
+      MAX_RETRY_DELAY,
     )
+    const quiet = Date.now() - startedAtRef.current < QUIET_RETRY_WINDOW
+    if (!quiet || retryCountRef.current > 1) {
+      showToast(
+        `连接中断（${message}），${Math.round(delay / 1000)} 秒后第 ${retryCountRef.current} 次重连…`,
+      )
+    }
+    preserveFrameRef.current = videosRef.current.length > 0
+    setSwitchNotice(null)
+    setError('')
+    setState('connecting')
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null
+      setGeneration((value) => value + 1)
+    }, delay)
   }
 
   useEffect(() => {
     return () => {
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current)
+      if (stableTimerRef.current) clearTimeout(stableTimerRef.current)
     }
   }, [])
 
   function restartSession() {
     adaptiveRef.current = createAdaptiveState()
+    qualitySwitchRef.current = null
+    preserveFrameRef.current = false
+    setSwitchNotice(null)
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current)
       retryTimerRef.current = null
@@ -409,6 +476,29 @@ export default function App() {
     configRef.current = next
     setConfig(next)
     main.setScreencastStore('deviceCast', next)
+  }
+
+  function startRecording() {
+    const cfg = configRef.current
+    recorderRef.current?.start({
+      fps: cfg.maxFps,
+      bitRate: cfg.bitRate,
+      directory: cfg.recordingDirectory,
+    })
+  }
+
+  function toggleRecordingPause() {
+    const recorder = recorderRef.current
+    if (!recorder) return
+    if (recorder.isPaused) recorder.resume()
+    else recorder.pause()
+  }
+
+  function toggleAudioMuted() {
+    const next = !configRef.current.audioMuted
+    applyConfig({ ...configRef.current, audioMuted: next })
+    setAudioMuted(next)
+    sessionRef.current?.setAudioMuted(next)
   }
 
   function saveSettings(next: CastConfig) {
@@ -537,6 +627,12 @@ export default function App() {
           title={t('volumeDown')}
           onClick={pressKey(AndroidKeyCode.VolumeDown)}
         />
+        <ToolbarIcon
+          icon="volume"
+          title={audioMuted ? '恢复电脑端投屏声音' : '静音电脑端投屏声音'}
+          state={audioMuted ? 'hover' : ''}
+          onClick={toggleAudioMuted}
+        />
         <LunaToolbarSeparator />
         <ToolbarIcon
           icon="back"
@@ -598,9 +694,17 @@ export default function App() {
           onClick={() =>
             recording
               ? recorderRef.current?.stop()
-              : recorderRef.current?.start()
+              : startRecording()
           }
         />
+        {recording && (
+          <ToolbarIcon
+            icon="pause"
+            title={recordingPaused ? '继续录制' : '暂停录制'}
+            state={recordingPaused ? 'hover' : ''}
+            onClick={toggleRecordingPause}
+          />
+        )}
         <LunaToolbarSeparator />
         <ToolbarIcon
           icon="pin"
@@ -626,9 +730,32 @@ export default function App() {
       </LunaToolbar>
 
       <div ref={screenRef} className={Style.castStage}>
-        {loading && (
+        {loading && !switchNotice && (
           <div className={Style.castLoading}>
             <LoadingBar />
+          </div>
+        )}
+        {switchNotice && state === 'connecting' && (
+          <div className={Style.castSwitchNotice}>
+            正在切换画质：{(switchNotice.bitRate / 1_000_000).toFixed(1)} Mbps
+            / {switchNotice.maxFps} FPS
+          </div>
+        )}
+        {recording && (
+          <div
+            className={
+              Style.castRecordingBadge +
+              (recordingPaused ? ' ' + Style.castRecordingPaused : '')
+            }
+          >
+            <i />
+            {recordingPaused ? '已暂停' : '录制中'}{' '}
+            {String(Math.floor(recordingElapsed / 60000)).padStart(2, '0')}:
+            {String(Math.floor((recordingElapsed % 60000) / 1000)).padStart(
+              2,
+              '0',
+            )}{' '}
+            · {(recordingBytes / 1024 / 1024).toFixed(1)} MB
           </div>
         )}
         {error && (
@@ -661,6 +788,13 @@ export default function App() {
             </span>
             <span>丢帧 {stats.skippedPerSecond.toFixed(1)}/s</span>
             <span>缓冲 {stats.bufferedChunks}</span>
+            {stats.audioBitrate > 0 && (
+              <span>
+                音频 {stats.audioBitrate < 1000 ? '<1' : Math.round(stats.audioBitrate / 1000)} kbps
+                {' '}· 缓冲 {Math.round(stats.audioBufferMs)} ms
+                {stats.audioMuted ? ' · 静音' : ''}
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -751,6 +885,21 @@ function SettingsDialog(props: {
       : props.deviceSdk > 30
         ? 'Android 12+ 标准支持；若仍失败，通常是厂商系统禁用了内部音频捕获。'
         : '内部音频转发需要 Android 11 及以上；设备不支持时只保留画面。'
+
+  async function chooseRecordingDirectory() {
+    try {
+      const result = await main.showOpenDialog({
+        title: '选择录制保存目录',
+        properties: ['openDirectory', 'createDirectory'],
+      })
+      const directory = result.filePaths?.[0]
+      if (!result.canceled && directory) {
+        setDraft({ ...draft, recordingDirectory: directory })
+      }
+    } catch {
+      // 取消或对话框失败时保留当前目录
+    }
+  }
 
   return (
     <div className={Style.castOverlay} onClick={props.onCancel}>
@@ -858,6 +1007,20 @@ function SettingsDialog(props: {
           </select>
         </label>
         <div className={Style.castFieldHint}>{audioHint}</div>
+        <label className={Style.castField}>
+          <span>录制目录</span>
+          <button
+            type="button"
+            className={Style.castPathButton}
+            title={draft.recordingDirectory || '默认录制目录'}
+            onClick={chooseRecordingDirectory}
+          >
+            {draft.recordingDirectory || '默认目录'}
+          </button>
+        </label>
+        <div className={Style.castFieldHint}>
+          留空时保存到应用数据目录的 recordings 文件夹
+        </div>
         <div className={Style.castDialogActions}>
           <button className={Style.castReboot} onClick={props.onReboot}>
             重启设备

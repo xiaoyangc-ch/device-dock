@@ -35,6 +35,8 @@ export interface CastConfig extends QualitySettings {
   displayId?: number
   /** 是否转发设备音频；关闭时保持原来的纯视频通道 */
   audio?: boolean
+  audioMuted?: boolean
+  recordingDirectory?: string
 }
 
 export interface SessionMetrics {
@@ -42,6 +44,9 @@ export interface SessionMetrics {
   bitrate: number
   skippedPerSecond: number
   bufferedChunks: number
+  audioBitrate: number
+  audioBufferMs: number
+  audioMuted: boolean
 }
 
 export interface SessionHooks {
@@ -81,6 +86,16 @@ export class CastSession {
   private lastSkipped = 0
   private lastBytes = 0
   private lastMetricAt = 0
+  private audioBytes = 0
+  private lastAudioBytes = 0
+  private audioMuted = false
+  private audioQueue: {
+    frames: number
+    dueAt: number
+    planes: Float32Array[]
+  }[] = []
+  private audioQueuedFrames = 0
+  private audioPumpTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly deviceId: string,
@@ -115,6 +130,7 @@ export class CastSession {
   /** 单次会话：失败直接 throw，由调用方决定是否重试。 */
   async start(config: CastConfig) {
     this.setState('connecting')
+    this.audioMuted = !!config.audioMuted
 
     // 先停上一路：server/forward 的清理要是晚于新会话启动，会把新会话踢掉
     await this.stopTransport()
@@ -219,7 +235,11 @@ export class CastSession {
   private async openAudio(port: number) {
     for (let attempt = 0; attempt < CONTROL_ATTEMPTS; attempt++) {
       try {
-        return await SocketStream.open(port)
+        return await SocketStream.open(port, {
+          onDataStat: (bytes) => {
+            this.audioBytes += bytes
+          },
+        })
       } catch {
         await sleep(RETRY_DELAY)
       }
@@ -259,13 +279,15 @@ export class CastSession {
       output: (data: any) => {
         try {
           if (this.disposed) return
+          const frames = data.numberOfFrames
+          if (this.audioMuted) return
           const planes: Float32Array[] = []
           for (let i = 0; i < data.numberOfChannels; i++) {
-            const plane = new Float32Array(data.numberOfFrames)
+            const plane = new Float32Array(frames)
             data.copyTo(plane, { planeIndex: i, format: 'f32-planar' })
             planes.push(plane)
           }
-          player.feed(planes)
+          this.enqueueAudio(planes, frames)
         } finally {
           data.close()
         }
@@ -391,6 +413,55 @@ export class CastSession {
     this.setState('failed', detail)
   }
 
+  private enqueueAudio(planes: Float32Array[], frames: number) {
+    if (this.audioMuted) return
+    const now = performance.now()
+    const durationMs = (frames / 48000) * 1000
+    const last = this.audioQueue[this.audioQueue.length - 1]
+    // 先建立 70ms 抖动缓冲，再按 PCM 时长顺排，避免音频抢在解码画面之前。
+    const dueAt = Math.max(
+      now + 20,
+      last ? last.dueAt + durationMs : now + 70,
+    )
+    this.audioQueue.push({ frames, dueAt, planes })
+    this.audioQueuedFrames += frames
+    if (!this.audioPumpTimer) {
+      this.audioPumpTimer = setInterval(() => this.pumpAudio(), 10)
+    }
+  }
+
+  private pumpAudio() {
+    if (!this.audioPumpTimer) return
+    const now = performance.now()
+    while (this.audioQueue.length && this.audioQueue[0].dueAt <= now) {
+      const item = this.audioQueue.shift()!
+      this.audioQueuedFrames = Math.max(0, this.audioQueuedFrames - item.frames)
+      try {
+        this.audioPlayer?.feed(item.planes)
+      } catch {
+        // 播放器正在关闭
+      }
+    }
+    if (!this.audioQueue.length) {
+      clearInterval(this.audioPumpTimer)
+      this.audioPumpTimer = null
+    }
+  }
+
+  private clearAudioBuffer() {
+    this.audioQueue = []
+    this.audioQueuedFrames = 0
+    if (this.audioPumpTimer) {
+      clearInterval(this.audioPumpTimer)
+      this.audioPumpTimer = null
+    }
+  }
+
+  setAudioMuted(muted: boolean) {
+    this.audioMuted = muted
+    if (muted) this.clearAudioBuffer()
+  }
+
   /** 供界面每秒读取一次；字节数来自视频 socket，丢帧数来自 WebCodecs 渲染器。 */
   readMetrics(): SessionMetrics {
     const now = Date.now()
@@ -400,15 +471,22 @@ export class CastSession {
     const renderedDelta = Math.max(0, rendered - this.lastRendered)
     const skippedDelta = Math.max(0, skipped - this.lastSkipped)
     const bytesDelta = Math.max(0, this.videoBytes - this.lastBytes)
+    const audioBytesDelta = Math.max(0, this.audioBytes - this.lastAudioBytes)
+    const outputLatencyMs = (this.audioPlayer?.outputLatency || 0) * 1000
     const metrics = {
       fps: renderedDelta / elapsed,
       bitrate: (bytesDelta * 8) / elapsed,
       skippedPerSecond: skippedDelta / elapsed,
       bufferedChunks: this.videoBuffered,
+      audioBitrate: (audioBytesDelta * 8) / elapsed,
+      audioBufferMs:
+        (this.audioQueuedFrames / 48000) * 1000 + outputLatencyMs,
+      audioMuted: this.audioMuted,
     }
     this.lastRendered = rendered
     this.lastSkipped = skipped
     this.lastBytes = this.videoBytes
+    this.lastAudioBytes = this.audioBytes
     this.lastMetricAt = now
     this.videoBuffered = 0
     return metrics
@@ -457,6 +535,9 @@ export class CastSession {
   /** 停止 socket/解码器，保留控制通道对象（重连时复用）。 */
   async stopTransport() {
     this.control.detach()
+    this.clearAudioBuffer()
+    this.audioBytes = 0
+    this.lastAudioBytes = 0
     this.videoBytes = 0
     this.videoBuffered = 0
     this.lastRendered = 0

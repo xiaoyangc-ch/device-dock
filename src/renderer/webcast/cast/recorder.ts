@@ -6,7 +6,8 @@
  * 文件会缺 Duration/Cues，播放器打不开。
  */
 export interface RecorderHooks {
-  onState: (recording: boolean) => void
+  onState: (recording: boolean, paused: boolean) => void
+  onStats?: (stats: { elapsedMs: number; bytes: number }) => void
   onToast: (message: string) => void
 }
 
@@ -24,6 +25,12 @@ export class ScreenRecorder {
   private rafId = 0
   private starting = false
   private sessionId = ''
+  private paused = false
+  private paintFn: (() => void) | null = null
+  private startedAt = 0
+  private elapsedBeforePause = 0
+  private bytes = 0
+  private statsTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
     private readonly deviceId: string,
@@ -32,16 +39,29 @@ export class ScreenRecorder {
   ) {}
 
   get active() {
-    return !!this.recorder
+    return !!this.recorder && this.recorder.state !== 'inactive'
   }
 
-  async start() {
+  get isPaused() {
+    return this.paused
+  }
+
+  elapsedMs() {
+    if (!this.startedAt) return this.elapsedBeforePause
+    return this.elapsedBeforePause + (this.paused ? 0 : Date.now() - this.startedAt)
+  }
+
+  async start(options: { fps: number; bitRate: number; directory?: string }) {
     if (this.recorder || this.starting) return
 
     const video = this.getVideo()
     if (!video) return
 
     this.starting = true
+    this.paused = false
+    this.startedAt = 0
+    this.elapsedBeforePause = 0
+    this.bytes = 0
     let stopped = false
     let recorder: MediaRecorder | null = null
     try {
@@ -62,11 +82,16 @@ export class ScreenRecorder {
         }
         this.rafId = requestAnimationFrame(paint)
       }
+      this.paintFn = paint
       paint()
 
-      const stream = canvas.captureStream(FRAME_RATE)
+      const frameRate = Math.max(15, Math.min(60, Math.round(options.fps || FRAME_RATE)))
+      const stream = canvas.captureStream(frameRate)
       this.stream = stream
-      recorder = new MediaRecorder(stream, { mimeType: pickMimeType() })
+      recorder = new MediaRecorder(stream, {
+        mimeType: pickMimeType(),
+        videoBitsPerSecond: Math.max(1_000_000, options.bitRate || 8_000_000),
+      })
 
       // 分片串行写：并行 IPC 会乱序，webm 头部时间戳就乱了
       let writeChain: Promise<unknown> = Promise.resolve()
@@ -74,6 +99,7 @@ export class ScreenRecorder {
 
       recorder.ondataavailable = (e) => {
         if (!e.data.size || !this.sessionId) return
+        this.bytes += e.data.size
 
         const id = this.sessionId
         writeChain = writeChain
@@ -87,9 +113,10 @@ export class ScreenRecorder {
 
       recorder.onstop = async () => {
         stopped = true
+        this.stopStatsTimer()
         if (this.recorder === recorder) this.recorder = null
         this.stopPaint()
-          this.stopStream()
+        this.stopStream()
 
         try {
           await writeChain
@@ -108,7 +135,9 @@ export class ScreenRecorder {
         }
         this.sessionId = ''
 
-        this.hooks.onState(false)
+        this.paused = false
+        this.paintFn = null
+        this.hooks.onState(false, false)
         const error = writeError || stopError
         if (error) {
           this.hooks.onToast(
@@ -119,14 +148,25 @@ export class ScreenRecorder {
         }
       }
 
-      const result = await main.recordingStart(this.deviceId)
+      const result = await main.recordingStart(this.deviceId, {
+        directory: options.directory,
+      })
       this.sessionId = result.id
       recorder.start(1000)
       this.recorder = recorder
-      this.hooks.onState(true)
+      this.startedAt = Date.now()
+      this.statsTimer = setInterval(() => {
+        this.hooks.onStats?.({
+          elapsedMs: this.elapsedMs(),
+          bytes: this.bytes,
+        })
+      }, 1000)
+      this.hooks.onStats?.({ elapsedMs: 0, bytes: 0 })
+      this.hooks.onState(true, false)
       this.hooks.onToast('开始录制')
     } catch (error) {
       stopped = true
+      this.stopStatsTimer()
       this.stopPaint()
       try {
         if (recorder && recorder.state !== 'inactive') recorder.stop()
@@ -139,7 +179,9 @@ export class ScreenRecorder {
         main.recordingStop(this.sessionId).catch(() => undefined)
         this.sessionId = ''
       }
-      this.hooks.onState(false)
+      this.paused = false
+      this.paintFn = null
+      this.hooks.onState(false, false)
       this.hooks.onToast(
         `录制启动失败：${
           error instanceof Error ? error.message : String(error)
@@ -155,8 +197,32 @@ export class ScreenRecorder {
     this.recorder = null
   }
 
+  pause() {
+    if (!this.recorder || this.paused || this.recorder.state !== 'recording') return
+    this.elapsedBeforePause += Date.now() - this.startedAt
+    this.startedAt = 0
+    this.paused = true
+    this.recorder.pause()
+    this.stopPaint()
+    this.hooks.onState(true, true)
+    this.hooks.onStats?.({ elapsedMs: this.elapsedBeforePause, bytes: this.bytes })
+  }
+
+  resume() {
+    if (!this.recorder || !this.paused || this.recorder.state !== 'paused') return
+    this.paused = false
+    this.startedAt = Date.now()
+    this.recorder.resume()
+    const paint = this.paintFn
+    if (paint) paint()
+    this.hooks.onState(true, false)
+  }
+
   /** 窗口销毁时兜底：不带提示，避免在已卸载的界面里 setState。 */
   dispose() {
+    this.stopStatsTimer()
+    this.paused = false
+    this.startedAt = 0
     this.stopPaint()
     try {
       this.recorder?.stop()
@@ -165,6 +231,13 @@ export class ScreenRecorder {
     }
     this.recorder = null
     this.stopStream()
+  }
+
+  private stopStatsTimer() {
+    if (this.statsTimer) {
+      clearInterval(this.statsTimer)
+      this.statsTimer = null
+    }
   }
 
   private stopPaint() {

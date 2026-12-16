@@ -36,7 +36,7 @@ function timestamp() {
   )}${pad(d.getMinutes())}${pad(d.getSeconds())}`
 }
 
-const start: IpcRecordingStart = async (deviceId) => {
+const start: IpcRecordingStart = async (deviceId, options) => {
   // 同一设备重复 start（连点 / 面板重载）会留下没人 end 的流和半截 webm：
   // 新会话开始前先把旧的正常收尾
   for (const [oldId, old] of [...sessions]) {
@@ -46,7 +46,9 @@ const start: IpcRecordingStart = async (deviceId) => {
     }
   }
 
-  const dir = getUserDataPath('recordings')
+  const dir = options?.directory?.trim()
+    ? path.resolve(options.directory.trim())
+    : getUserDataPath('recordings')
   fs.mkdirSync(dir, { recursive: true })
 
   const safeId = String(deviceId).replace(/[^\w.-]+/g, '_')

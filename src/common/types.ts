@@ -274,6 +274,7 @@ export type IpcResizeWebCast = (
 
 export type IpcRecordingStart = (
   deviceId: string,
+  options?: { directory?: string },
 ) => Promise<{ id: string; path: string }>
 export type IpcRecordingChunk = (id: string, data: Uint8Array) => Promise<void>
 export type IpcRecordingStop = (

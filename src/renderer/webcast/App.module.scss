@@ -53,10 +53,18 @@
 }
 
 .castVideo {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: contain;
   outline: none;
+}
+
+.castVideoPrevious {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
 }
 
 .castLoading {
@@ -118,6 +126,47 @@
   border-radius: 4px;
   background: rgba(61, 90, 254, 0.28);
   color: #b9c5ff;
+}
+
+.castSwitchNotice,
+.castRecordingBadge {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  background: rgba(14, 16, 20, 0.82);
+  color: #e8ebf0;
+  font-size: 11px;
+  backdrop-filter: blur(8px);
+}
+
+.castSwitchNotice {
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(77, 141, 255, 0.45);
+}
+
+.castRecordingBadge {
+  right: 12px;
+  top: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f04444;
+    box-shadow: 0 0 0 3px rgba(240, 68, 68, 0.18);
+  }
+}
+
+.castRecordingPaused i {
+  background: #f0a020;
+  box-shadow: none;
 }
 
 .castRetry {
@@ -199,6 +248,22 @@
 .castField select:disabled {
   background: var(--color-fill-tertiary, #efefef);
   color: var(--color-text-tertiary, #999);
+}
+
+.castPathButton {
+  width: 150px;
+  height: 26px;
+  padding: 0 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+  border: 1px solid var(--color-border, #d9d9d9);
+  border-radius: 6px;
+  background: var(--color-bg-container-lighter, #fff);
+  color: var(--color-text, #333);
 }
 
 /* 与下拉框右对齐、单独一行：塞进 label 的 flex 行会把「编码」挤成两行并溢出弹窗 */
