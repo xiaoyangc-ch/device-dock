@@ -50,6 +50,10 @@ const config = {
   },
   mac: {
     electronLanguages: ['zh_CN', 'en'],
+    extendInfo: {
+      NSLocalNetworkUsageDescription:
+        '用于扫描局域网中的 Android 设备并通过 ADB 建立连接。',
+    },
     target: [
       {
         target: 'dmg',
@@ -96,6 +100,7 @@ if (isMac) {
       },
     ]
     config.mac.extendInfo = {
+      ...config.mac.extendInfo,
       LSMinimumSystemVersion: '12.0',
     }
     config.mas = {
