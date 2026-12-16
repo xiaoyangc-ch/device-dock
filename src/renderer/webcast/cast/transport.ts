@@ -33,7 +33,15 @@ export class SocketStream {
    */
   static open(
     port: number,
-    { waitFirstByte = false, timeoutMs = 12000 } = {}
+    {
+      waitFirstByte = false,
+      timeoutMs = 12000,
+      onDataStat,
+    }: {
+      waitFirstByte?: boolean
+      timeoutMs?: number
+      onDataStat?: (bytes: number, bufferedChunks: number) => void
+    } = {}
   ): Promise<SocketStream> {
     return new Promise((resolve, reject) => {
       let controller: ReadableStreamDefaultController<Uint8Array> | null = null
@@ -85,6 +93,10 @@ export class SocketStream {
             } catch {
               // 流已取消：忽略
             }
+            onDataStat?.(
+              data.byteLength,
+              Math.max(0, 1 - (controller?.desiredSize ?? 1))
+            )
             finish()
             return
           }
@@ -93,6 +105,10 @@ export class SocketStream {
           } catch {
             // 流已取消：忽略
           }
+          onDataStat?.(
+            data.byteLength,
+            Math.max(0, 1 - (controller?.desiredSize ?? 1))
+          )
         },
         onClose: () => {
           try {

@@ -19,6 +19,7 @@ import { ControlChannel } from './control'
 import { decodeIncoming } from './protocol'
 import { makeScid } from './scid'
 import { SocketStream, stripCompatByte } from './transport'
+import { QualitySettings } from 'common/quality'
 
 export type SessionState = 'idle' | 'connecting' | 'live' | 'failed'
 
@@ -29,14 +30,18 @@ export class AudioUnavailableError extends Error {
   }
 }
 
-export interface CastConfig {
-  bitRate: number
-  maxSize: number
-  maxFps: number
+export interface CastConfig extends QualitySettings {
   codec: 'h264' | 'h265'
   displayId?: number
   /** 是否转发设备音频；关闭时保持原来的纯视频通道 */
   audio?: boolean
+}
+
+export interface SessionMetrics {
+  fps: number
+  bitrate: number
+  skippedPerSecond: number
+  bufferedChunks: number
 }
 
 export interface SessionHooks {
@@ -69,6 +74,12 @@ export class CastSession {
   private disposed = false
   private firstFrameTimer: ReturnType<typeof setTimeout> | null = null
   private deviceSize = { width: 1280, height: 720 }
+  private videoBytes = 0
+  private videoBuffered = 0
+  private lastRendered = 0
+  private lastSkipped = 0
+  private lastBytes = 0
+  private lastMetricAt = 0
 
   constructor(
     private readonly deviceId: string,
@@ -174,7 +185,13 @@ export class CastSession {
 
     for (let attempt = 0; attempt < VIDEO_ATTEMPTS; attempt++) {
       try {
-        return await SocketStream.open(port, { waitFirstByte: true })
+        return await SocketStream.open(port, {
+          waitFirstByte: true,
+          onDataStat: (bytes, buffered) => {
+            this.videoBytes += bytes
+            this.videoBuffered = Math.max(this.videoBuffered, buffered)
+          },
+        })
       } catch (e: any) {
         lastError = e instanceof Error ? e : new Error(String(e))
         await sleep(RETRY_DELAY)
@@ -315,6 +332,10 @@ export class CastSession {
       renderer,
     })
     this.decoder = decoder
+    this.lastRendered = decoder.framesRendered
+    this.lastSkipped = decoder.framesSkipped
+    this.lastBytes = this.videoBytes
+    this.lastMetricAt = Date.now()
 
     const element = renderer.element as HTMLVideoElement
     this.videoElement = element
@@ -367,6 +388,29 @@ export class CastSession {
     this.setState('failed', detail)
   }
 
+  /** 供界面每秒读取一次；字节数来自视频 socket，丢帧数来自 WebCodecs 渲染器。 */
+  readMetrics(): SessionMetrics {
+    const now = Date.now()
+    const elapsed = Math.max(1, now - this.lastMetricAt) / 1000
+    const rendered = this.decoder?.framesRendered || 0
+    const skipped = this.decoder?.framesSkipped || 0
+    const renderedDelta = Math.max(0, rendered - this.lastRendered)
+    const skippedDelta = Math.max(0, skipped - this.lastSkipped)
+    const bytesDelta = Math.max(0, this.videoBytes - this.lastBytes)
+    const metrics = {
+      fps: renderedDelta / elapsed,
+      bitrate: (bytesDelta * 8) / elapsed,
+      skippedPerSecond: skippedDelta / elapsed,
+      bufferedChunks: this.videoBuffered,
+    }
+    this.lastRendered = rendered
+    this.lastSkipped = skipped
+    this.lastBytes = this.videoBytes
+    this.lastMetricAt = now
+    this.videoBuffered = 0
+    return metrics
+  }
+
   /** 控制信道的回传消息：剪贴板同步 + ACK。 */
   private async readControlMessages(stream: ReadableStream<Uint8Array>) {
     const reader = stream.getReader()
@@ -410,6 +454,12 @@ export class CastSession {
   /** 停止 socket/解码器，保留控制通道对象（重连时复用）。 */
   async stopTransport() {
     this.control.detach()
+    this.videoBytes = 0
+    this.videoBuffered = 0
+    this.lastRendered = 0
+    this.lastSkipped = 0
+    this.lastBytes = 0
+    this.lastMetricAt = Date.now()
 
     if (this.firstFrameTimer) {
       clearTimeout(this.firstFrameTimer)

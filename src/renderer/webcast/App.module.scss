@@ -88,6 +88,38 @@
   word-break: break-all;
 }
 
+.castStats {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100% - 20px);
+  padding: 5px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  background: rgba(14, 16, 20, 0.78);
+  color: #d5d9df;
+  font: 10px var(--ui-mono, ui-monospace, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+
+.castStats > span {
+  flex: none;
+}
+
+.castQualityBadge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(61, 90, 254, 0.28);
+  color: #b9c5ff;
+}
+
 .castRetry {
   height: 26px;
   padding: 0 14px;
@@ -162,6 +194,11 @@
   border-radius: 6px;
   background: var(--color-bg-container-lighter, #fff);
   color: var(--color-text, #333);
+}
+
+.castField select:disabled {
+  background: var(--color-fill-tertiary, #efefef);
+  color: var(--color-text-tertiary, #999);
 }
 
 /* 与下拉框右对齐、单独一行：塞进 label 的 flex 行会把「编码」挤成两行并溢出弹窗 */

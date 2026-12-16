@@ -27,6 +27,15 @@ import {
 } from './cast/session'
 import { bindKeyboard, bindPointer, hasNonAscii } from './cast/input'
 import { ScreenRecorder } from './cast/recorder'
+import {
+  QUALITY_MODE_LABELS,
+  QualityMode,
+  applyQualityMode,
+  createAdaptiveState,
+  decideAutoQuality,
+  effectiveQuality,
+  normalizeQualityMode,
+} from 'common/quality'
 
 const DEFAULT_CONFIG: CastConfig = {
   bitRate: 8000000,
@@ -35,6 +44,20 @@ const DEFAULT_CONFIG: CastConfig = {
   codec: 'h264',
   displayId: 0,
   audio: false,
+  qualityMode: 'auto',
+}
+
+interface CastStats {
+  fps: number
+  bitrate: number
+  skippedPerSecond: number
+  bufferedChunks: number
+  width: number
+  height: number
+  bitRate: number
+  maxFps: number
+  qualityMode: QualityMode
+  autoLevel: number
 }
 
 const MAX_AUTO_RETRIES = 2
@@ -55,6 +78,7 @@ export default function App() {
   const startedAtRef = useRef(0)
   const retryCountRef = useRef(0)
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const adaptiveRef = useRef(createAdaptiveState())
   // 设备不支持 HEVC 时只自动回退一次，避免用户故意选 H.265 时被无声改掉
   const h265FallbackRef = useRef(false)
 
@@ -68,6 +92,7 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [recording, setRecording] = useState(false)
   const [generation, setGeneration] = useState(0)
+  const [stats, setStats] = useState<CastStats | null>(null)
 
   function showToast(message: string) {
     setToast(message)
@@ -113,6 +138,8 @@ export default function App() {
   useEffect(() => {
     let cancelled = false
     let unbindKeys: (() => void) | null = null
+    let metricsTimer: ReturnType<typeof setInterval> | null = null
+    let adapting = false
 
     async function boot() {
       // 设置是异步读出来的：开局用默认值会「设置里写 16M，实际跑 8M」
@@ -121,7 +148,12 @@ export default function App() {
           'deviceCast',
         )) as CastConfig | null
         if (stored?.bitRate) {
-          configRef.current = { ...DEFAULT_CONFIG, ...stored }
+          configRef.current = {
+            ...DEFAULT_CONFIG,
+            ...stored,
+            // 老版本没有画质模式：保留原手动参数，不偷偷改成自动
+            qualityMode: normalizeQualityMode(stored.qualityMode),
+          }
           setConfig(configRef.current)
         }
       } catch {
@@ -131,6 +163,7 @@ export default function App() {
 
       startedAtRef.current = Date.now()
       setError('')
+      setStats(null)
       setState('connecting')
 
       // 旧会话只清本地资源：设备端 server 由新会话 start() 统一停，
@@ -195,9 +228,51 @@ export default function App() {
         },
       )
 
+      const quality = effectiveQuality(configRef.current, adaptiveRef.current.level)
+      const sessionConfig = {
+        ...configRef.current,
+        bitRate: quality.bitRate,
+        maxSize: quality.maxSize,
+        maxFps: quality.maxFps,
+      }
       try {
-        await session.start(configRef.current)
+        await session.start(sessionConfig)
         if (!cancelled) retryCountRef.current = 0
+        if (cancelled) return
+
+        metricsTimer = setInterval(() => {
+          if (cancelled || session.currentState !== 'live' || adapting) return
+          const metrics = session.readMetrics()
+          const size = session.size
+          setStats({
+            ...metrics,
+            width: size.width,
+            height: size.height,
+            bitRate: quality.bitRate,
+            maxFps: quality.maxFps,
+            qualityMode: quality.mode,
+            autoLevel: quality.level,
+          })
+          if (quality.mode !== 'auto') return
+          const decision = decideAutoQuality(adaptiveRef.current, {
+            elapsedMs: 1000,
+            fps: metrics.fps,
+            renderedFrames: Math.round(metrics.fps),
+            skippedFrames: Math.round(metrics.skippedPerSecond),
+            targetFps: quality.maxFps,
+            bufferedChunks: metrics.bufferedChunks,
+          })
+          adaptiveRef.current = decision.state
+          if (!decision.direction) return
+          adapting = true
+          const next = effectiveQuality(configRef.current, decision.state.level)
+          showToast(
+            decision.direction === 'down'
+              ? `检测到卡顿，自动降到 ${next.bitRate / 1_000_000} Mbps / ${next.maxFps} FPS`
+              : `画面已稳定，自动恢复到 ${next.bitRate / 1_000_000} Mbps / ${next.maxFps} FPS`,
+          )
+          setGeneration((value) => value + 1)
+        }, 1000)
       } catch (e: any) {
         if (!cancelled) handleStartFailure(e)
       }
@@ -207,6 +282,10 @@ export default function App() {
 
     return () => {
       cancelled = true
+      if (metricsTimer) {
+        clearInterval(metricsTimer)
+        metricsTimer = null
+      }
       unbindKeys?.()
 
       for (const unbind of unbindRef.current) unbind()
@@ -276,6 +355,7 @@ export default function App() {
   }, [])
 
   function restartSession() {
+    adaptiveRef.current = createAdaptiveState()
     if (retryTimerRef.current) {
       clearTimeout(retryTimerRef.current)
       retryTimerRef.current = null
@@ -295,6 +375,7 @@ export default function App() {
   function saveSettings(next: CastConfig) {
     // 用户重新选 H.265 就再给一次机会（可能换了设备或分辨率）
     if (next.codec === 'h265') h265FallbackRef.current = false
+    adaptiveRef.current = createAdaptiveState()
 
     applyConfig(next)
     setSettingsOpen(false)
@@ -516,6 +597,30 @@ export default function App() {
             </button>
           </div>
         )}
+        {stats && !error && (
+          <div className={Style.castStats}>
+            <span className={Style.castQualityBadge}>
+              {stats.qualityMode === 'auto'
+                ? `自动 ${stats.autoLevel + 1}/5`
+                : stats.qualityMode === 'smooth'
+                  ? '流畅'
+                  : stats.qualityMode === 'balanced'
+                    ? '标准'
+                    : stats.qualityMode === 'high'
+                      ? '高清'
+                      : stats.qualityMode === 'original'
+                        ? '原始'
+                        : '自定义'}
+            </span>
+            <span>{stats.fps.toFixed(0)} FPS</span>
+            <span>{(stats.bitrate / 1_000_000).toFixed(1)} Mbps</span>
+            <span>
+              {stats.width}×{stats.height}
+            </span>
+            <span>丢帧 {stats.skippedPerSecond.toFixed(1)}/s</span>
+            <span>缓冲 {stats.bufferedChunks}</span>
+          </div>
+        )}
       </div>
 
       {toast && <div className={Style.castToast}>{toast}</div>}
@@ -588,14 +693,42 @@ function SettingsDialog(props: {
   onReboot: () => void
 }) {
   const [draft, setDraft] = useState<CastConfig>(props.value)
+  const mode = normalizeQualityMode(draft.qualityMode)
+  const manualDisabled = mode !== 'custom'
 
   return (
     <div className={Style.castOverlay} onClick={props.onCancel}>
       <div className={Style.castDialog} onClick={(e) => e.stopPropagation()}>
         <div className={Style.castDialogTitle}>投屏设置</div>
         <label className={Style.castField}>
+          <span>画质模式</span>
+          <select
+            value={mode}
+            onChange={(e) =>
+              setDraft(
+                applyQualityMode(
+                  draft,
+                  e.target.value as QualityMode,
+                ) as CastConfig,
+              )
+            }
+          >
+            {(Object.keys(QUALITY_MODE_LABELS) as QualityMode[]).map((key) => (
+              <option key={key} value={key}>
+                {QUALITY_MODE_LABELS[key]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className={Style.castFieldHint}>
+          {mode === 'auto'
+            ? '持续丢帧会降档并重连，稳定 20 秒后自动恢复；无需手调码率。'
+            : '预设模式会锁定画质参数；选择「自定义」后手动调整。'}
+        </div>
+        <label className={Style.castField}>
           <span>码率</span>
           <select
+            disabled={manualDisabled}
             value={draft.bitRate}
             onChange={(e) =>
               setDraft({ ...draft, bitRate: Number(e.target.value) })
@@ -614,6 +747,7 @@ function SettingsDialog(props: {
         <label className={Style.castField}>
           <span>最大尺寸</span>
           <select
+            disabled={manualDisabled}
             value={draft.maxSize}
             onChange={(e) =>
               setDraft({ ...draft, maxSize: Number(e.target.value) })
@@ -643,6 +777,7 @@ function SettingsDialog(props: {
         <label className={Style.castField}>
           <span>帧率</span>
           <select
+            disabled={manualDisabled}
             value={draft.maxFps}
             onChange={(e) =>
               setDraft({ ...draft, maxFps: Number(e.target.value) })
