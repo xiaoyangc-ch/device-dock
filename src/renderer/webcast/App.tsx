@@ -276,12 +276,6 @@ export default function App() {
           applyConfig({ ...configRef.current, audio: false })
           showToast(audioUnavailableMessage())
         },
-        onDisplayIdle: () => {
-          if (cancelled || !configRef.current.displayId) return
-          applyConfig({ ...configRef.current, displayId: 0 })
-          showToast('副屏暂无画面，已自动切回主屏')
-          setGeneration((value) => value + 1)
-        },
         onSize: () => {},
         onClipboard: (text) => {
           // 设备端复制的文本回传到 PC 剪贴板
