@@ -439,6 +439,33 @@
   font-variant-numeric: tabular-nums;
 }
 
+.inspectorResize {
+  width: 5px;
+  flex: none;
+  margin-left: -3px;
+  position: relative;
+  z-index: 2;
+  cursor: col-resize;
+  background: transparent;
+
+  &::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 1px;
+    background: var(--ui-border);
+    transition: background 0.12s ease;
+  }
+
+  &:hover::after,
+  &.resizing::after {
+    width: 2px;
+    background: var(--ui-accent);
+  }
+}
+
 .transferPane {
   height: 230px;
   flex: none;

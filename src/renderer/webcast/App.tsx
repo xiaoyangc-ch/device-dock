@@ -46,6 +46,7 @@ const DEFAULT_CONFIG: CastConfig = {
   audio: false,
   audioMuted: false,
   recordingDirectory: '',
+  showStats: false,
   qualityMode: 'auto',
 }
 
@@ -773,7 +774,7 @@ export default function App() {
             </button>
           </div>
         )}
-        {stats && !error && (
+        {config.showStats && stats && !error && (
           <div className={Style.castStats}>
             <span className={Style.castQualityBadge}>
               {stats.qualityMode === 'auto'
@@ -936,6 +937,21 @@ function SettingsDialog(props: {
           {mode === 'auto'
             ? '持续丢帧会降档并重连，稳定 20 秒后自动恢复；无需手调码率。'
             : '预设模式会锁定画质参数；选择「自定义」后手动调整。'}
+        </div>
+        <label className={Style.castField}>
+          <span>性能状态条</span>
+          <select
+            value={draft.showStats ? 'on' : 'off'}
+            onChange={(e) =>
+              setDraft({ ...draft, showStats: e.target.value === 'on' })
+            }
+          >
+            <option value="off">关闭</option>
+            <option value="on">显示 FPS / 码率 / 丢帧</option>
+          </select>
+        </label>
+        <div className={Style.castFieldHint}>
+          默认关闭，避免状态条遮挡投屏画面；需要排查卡顿时再打开
         </div>
         <label className={Style.castField}>
           <span>码率</span>

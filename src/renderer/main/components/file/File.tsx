@@ -90,6 +90,12 @@ export default observer(function File() {
 
   const { device, file } = store
 
+  useEffect(() => {
+    if (Number(file.inspectorWidth) > 0) {
+      setInspectorWidth(Number(file.inspectorWidth))
+    }
+  }, [file.inspectorWidth])
+
   const iconCache = useRef(
     new LruCache<string, string>({ maxEntries: 64 }),
   ).current
@@ -125,6 +131,8 @@ export default observer(function File() {
   // 路径编辑：双击面包屑/点编辑按钮进入，回车跳转、Esc 取消
   const [editingPath, setEditingPath] = useState(false)
   const [pathDraft, setPathDraft] = useState('')
+  const [inspectorWidth, setInspectorWidth] = useState(300)
+  const [inspectorResizing, setInspectorResizing] = useState(false)
   const pathInputRef = useRef<HTMLInputElement>(null)
   const [storageFree, setStorageFree] = useState('')
 
@@ -694,6 +702,32 @@ export default observer(function File() {
     setSelected(undefined)
     setSelectedUrl('')
     setGridKey((key) => key + 1)
+  }
+
+  function startInspectorResize(e: React.PointerEvent<HTMLDivElement>) {
+    e.preventDefault()
+    const startX = e.clientX
+    const startWidth = inspectorWidth
+    let nextWidth = startWidth
+    setInspectorResizing(true)
+    document.body.style.cursor = 'col-resize'
+
+    const onMove = (event: PointerEvent) => {
+      nextWidth = Math.max(
+        240,
+        Math.min(560, Math.round(startWidth + startX - event.clientX)),
+      )
+      setInspectorWidth(nextWidth)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = ''
+      setInspectorResizing(false)
+      file.set('inspectorWidth', nextWidth)
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
   }
 
   async function downloadFiles(files: IFile[]) {
@@ -1341,10 +1375,14 @@ export default observer(function File() {
 
         <button
           className={
-            PageStyle.iconBtn + (file.showPreview ? ' ' + PageStyle.on : '')
+            PageStyle.iconBtn +
+            (file.showInspector && file.showPreview ? ' ' + PageStyle.on : '')
           }
           title={t('preview')}
-          onClick={() => file.set('showPreview', !file.showPreview)}
+          onClick={() => {
+            if (!file.showInspector) file.set('showInspector', true)
+            else file.set('showPreview', !file.showPreview)
+          }}
         >
           <span className="icon-eye" />
         </button>
@@ -1488,19 +1526,36 @@ export default observer(function File() {
           ) : null}
         </div>
 
-        <FileInspector
-          files={selectedFiles}
-          file={selected}
-          url={selectedUrl}
-          showPreview={file.showPreview}
-          pathOf={absPath}
-          onOpen={open}
-          onDownload={downloadFiles}
-          onInstall={installFile}
-          onRename={renameFile}
-          onDelete={deleteFiles}
-          onClose={clearSelection}
-        />
+        {file.showInspector ? (
+          <>
+            <div
+              className={
+                PageStyle.inspectorResize +
+                (inspectorResizing ? ' ' + PageStyle.resizing : '')
+              }
+              role="separator"
+              aria-orientation="vertical"
+              onPointerDown={startInspectorResize}
+            />
+            <FileInspector
+              width={inspectorWidth}
+              files={selectedFiles}
+              file={selected}
+              url={selectedUrl}
+              showPreview={file.showPreview}
+              pathOf={absPath}
+              onOpen={open}
+              onDownload={downloadFiles}
+              onInstall={installFile}
+              onRename={renameFile}
+              onDelete={deleteFiles}
+              onClose={() => {
+                file.set('showInspector', false)
+                clearSelection()
+              }}
+            />
+          </>
+        ) : null}
       </div>
 
       {file.showTransfer && (

@@ -37,6 +37,7 @@ export interface CastConfig extends QualitySettings {
   audio?: boolean
   audioMuted?: boolean
   recordingDirectory?: string
+  showStats?: boolean
 }
 
 export interface SessionMetrics {

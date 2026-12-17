@@ -13,6 +13,7 @@ import Style from './FileInspector.module.scss'
 import { iconOf, isPreviewable, modeOf, typeOf } from './fileUtil'
 
 interface IProps {
+  width: number
   files: IFile[]
   file?: IFile
   url: string
@@ -28,12 +29,22 @@ interface IProps {
 
 export default observer(function FileInspector(props: IProps) {
   const { files, file, url, showPreview } = props
+  const asideStyle = { width: props.width }
   const count = files.length
 
   if (!count) {
     return (
-      <aside className={Style.inspector}>
-        <div className={Style.head}>{t('fileDetails')}</div>
+      <aside className={Style.inspector} style={asideStyle}>
+        <div className={Style.head}>
+          {t('fileDetails')}
+          <button
+            className={Style.close}
+            onClick={props.onClose}
+            title={t('close')}
+          >
+            <span className="icon-x" />
+          </button>
+        </div>
         <div className={Style.empty}>
           <span className="icon-open-file" />
           <div className={Style.emptyTitle}>{t('selectFileTip')}</div>
@@ -53,7 +64,7 @@ export default observer(function FileInspector(props: IProps) {
     }
 
     return (
-      <aside className={Style.inspector}>
+      <aside className={Style.inspector} style={asideStyle}>
         <div className={Style.head}>
           {t('fileDetails')}
           <button
@@ -112,7 +123,7 @@ export default observer(function FileInspector(props: IProps) {
   const canPreview = previewable && showPreview && !!url
 
   return (
-    <aside className={Style.inspector}>
+    <aside className={Style.inspector} style={asideStyle}>
       <div className={Style.head}>
         {t('fileDetails')}
         <button

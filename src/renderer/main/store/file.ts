@@ -16,6 +16,8 @@ export class File {
   selectionSynced = false
   showTransfer = false
   showPreview = true
+  showInspector = true
+  inspectorWidth = 300
   weights = [70, 30]
   transferWeight = 30
   transfers: Transfer[] = []
@@ -25,6 +27,8 @@ export class File {
       listView: observable,
       showTransfer: observable,
       showPreview: observable,
+      showInspector: observable,
+      inspectorWidth: observable,
       transferWeight: observable,
       transfers: observable,
       weights: observable,
@@ -61,6 +65,8 @@ export class File {
       showTransfer: this.showTransfer,
       transferWeight: this.transferWeight,
       showPreview: this.showPreview,
+      showInspector: this.showInspector,
+      inspectorWidth: this.inspectorWidth,
       weights: toJS(this.weights),
       lastDownloadDir: this.lastDownloadDir,
       selectionSynced: this.selectionSynced,
